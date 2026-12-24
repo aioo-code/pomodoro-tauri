@@ -6,6 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import { root, env } from './environment.mjs';
+import { archiveChecks } from './installer-stage.mjs';
 import {verifyShortcutIcons} from './shortcut-icons-fixture.mjs';
 const read=file=>JSON.parse(readFileSync(file,'utf8'));
 const hash=file=>createHash('sha256').update(readFileSync(file)).digest('hex');
@@ -113,6 +114,14 @@ const signature=command('pwsh',['-NoProfile','-Command',`(Get-AuthenticodeSignat
 receipt.validation='passed';receipt.checks={payloadSha256:receipt.programSha256,updateHelperPayloadSha256:receipt.programSha256,profileMigration:'passed in project-owned Chinese-path fixtures',existingDestinationPreserved:true,runningMutexGuard:'passed',runningFileGuard:'passed; unrelated holder retained',runningAppClose:'passed against the real previous-version hidden instance with data retained',installerMode:'current user',signed:false,method:'payload extraction and silent hook harnesses',limits:['Interactive prompt cancellation was not exercised.']};
 receipt.checks.shortcutIcons={passed:true,result:path.join(shortcutFixture.run,'result.json'),versionedFile:path.basename(shortcutIcon),lateCreationHook:'passed in compiled silent fixture',launchDetailsPreserved:true,customIconsPreserved:true};
 receipt.checks.installSmoke=installSmoke;
-writeFileSync(path.join(output,'installer.json'),JSON.stringify(receipt,null,2));writeFileSync(path.join(output,'acceptance.json'),JSON.stringify({at:new Date().toISOString(),passed:true,version:receipt.version,sha256:receipt.sha256,run,...receipt.checks},null,2));
+// Legacy receipts have no ownership proof and must keep their original files.
+const archive = receipt.owner ? archiveChecks(root, receipt, oldExe, oldReceipt.programSha256) : null;
+if (archive) writeFileSync(path.join(output, 'install-smoke.json'), JSON.stringify(installSmoke, null, 2));
+writeFileSync(path.join(output, 'installer.json'), JSON.stringify(archive?.delivery ?? receipt, null, 2));
+writeFileSync(path.join(output, 'acceptance.json'), JSON.stringify({
+  at: new Date().toISOString(), passed: true, version: receipt.version, sha256: receipt.sha256,
+  run: archive?.evidence ?? run, ...receipt.checks,
+}, null, 2));
 writeFileSync(path.join(root,'artifacts/installer-latest.json'),JSON.stringify({version:receipt.version,installer:receipt.installer,sha256:receipt.sha256,bytes:receipt.bytes,validation:'passed'},null,2));
+archive?.finish();
 console.log(JSON.stringify({passed:true,installer:receipt.installer,sha256:receipt.sha256,bytes:receipt.bytes}));

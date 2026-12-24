@@ -7,7 +7,7 @@
     "build:frontend": "tsc --noEmit && vite build",
     "dev": "node scripts/tauri.mjs dev",
     "build": "node scripts/tauri.mjs build --no-bundle",
-    "test": "node scripts/test.mjs",
+    "test": "node --test scripts/installer-stage.test.mjs && node scripts/test.mjs",
     "check": "tsc --noEmit && node scripts/cargo.mjs fmt -- --check",
     "test:desktop": "node scripts/acceptance.mjs --no-native-capture"
   },
