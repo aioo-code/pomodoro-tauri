@@ -1,11 +1,15 @@
-import { readFileSync, writeFileSync, readdirSync, existsSync, mkdirSync, cpSync } from 'node:fs';
+import { lstatSync, realpathSync, readFileSync, writeFileSync, readdirSync, existsSync, mkdirSync, cpSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { root, env } from './environment.mjs';
 
-const read = file => JSON.parse(readFileSync(file, 'utf8'));
+const read = file => {
+  assert(lstatSync(file).isFile() && realpathSync.native(file) === path.resolve(file),
+    'Redirected acceptance input: ' + file);
+  return JSON.parse(readFileSync(file, 'utf8'));
+};
 const hash = file => createHash('sha256').update(readFileSync(file)).digest('hex');
 const build = read(path.join(root, 'tmp/settings-build-current.json'));
 const dir = build.output, delivery = read(path.join(dir, 'delivery.json'));
@@ -43,6 +47,9 @@ assert.equal(dragQueue.passed, true);
 assert.equal(dragQueue.sourceSha256, delivery.sources['frontend/lib/drag-queue.ts']);
 const desktop = read(path.join(dir, 'acceptance/desktop/desktop-acceptance.json'));
 for (const result of [touch, settings, legacy, diagnostic, privateDirectory, micro, audio, elasticAcrylic, scaling, dragUsage, update, primaryGlass, timerColor, customAudio, popupMotion]) { assert.equal(result.passed, true); assert.equal(result.sha256, sha256); assert.equal(result.version, build.version); assert.deepEqual(result.errors, []); }
+const attempt = read(path.join(dir, 'acceptance/desktop/desktop-attempt.json'));
+assert.ok(attempt.runId && desktop.runId === attempt.runId, 'Missing or stale desktop report');
+assert.equal(attempt.sha256, sha256);
 assert.equal(desktop.result, 'passed'); assert.equal(desktop.sha256, sha256); assert.deepEqual(desktop.pageErrors, []);
 const checks = { at: new Date().toISOString(), version: build.version, sha256, passed: true, touch: 'acceptance/touch-result.json', settingsAndSharedAppearance: 'acceptance/settings-result.json', legacyMaterial: 'acceptance/legacy-material-result.json', desktop: 'acceptance/desktop/desktop-acceptance.json', limits: [...touch.limits, ...legacy.limits] };
 checks.startupDiagnostic = 'acceptance/startup-diagnostic-result.json';

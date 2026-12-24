@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync,
-  readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+  readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 
-const read = file => JSON.parse(readFileSync(file, 'utf8'));
+const read = file => {
+  assert(lstatSync(file).isFile(), 'Expected a regular receipt: ' + file);
+  return JSON.parse(readFileSync(file, 'utf8'));
+};
 const hash = file => createHash('sha256').update(readFileSync(file)).digest('hex');
 const id = dir => {
   const stat = lstatSync(dir, { bigint: true });
@@ -51,14 +54,51 @@ function validate(root, receipt) {
   assert.equal(hash(receipt.acceptedProgram), receipt.programSha256);
 }
 
+// A failed retry must invalidate the previous success, even for the same bytes.
+export function beginSmoke(root, receipt) {
+  validate(root, receipt);
+  const runId = randomUUID();
+  const marker = join(receipt.stage, 'smoke-attempt.json');
+  const pending = marker + '.' + runId;
+  writeFileSync(pending, JSON.stringify({ runId, owner: receipt.owner }), { flag: 'wx' });
+  renameSync(pending, marker);
+  const base = join(receipt.stage, 'install-smoke');
+  mkdirSync(base, { recursive: true });
+  id(base);
+  const run = join(base, runId);
+  mkdirSync(run);
+  return { runId, run };
+}
+
+export function verifySmoke(root, receipt, smoke) {
+  validate(root, receipt);
+  const { stage, owner, version, sha256, programSha256 } = receipt;
+  const { runId } = smoke;
+  assert.match(runId, /^[a-f0-9-]{36}$/);
+  assert.deepEqual(read(join(stage, 'smoke-attempt.json')), { runId, owner }, 'Stale installer smoke attempt');
+  assert.equal(smoke.passed, true);
+  assert.equal(smoke.version, version);
+  assert.equal(smoke.sha256, sha256);
+  assert.equal(smoke.programSha256, programSha256);
+  const desktop = join(stage, 'install-smoke', runId, 'desktop');
+  assert.equal(smoke.evidence, desktop);
+  id(desktop);
+  assert.deepEqual(read(join(desktop, 'desktop-attempt.json')), { runId, sha256: programSha256 });
+  const report = read(join(desktop, 'desktop-acceptance.json'));
+  assert.equal(report.runId, runId, 'Stale desktop receipt');
+  assert.equal(report.sha256, programSha256);
+  assert.equal(report.result, 'passed');
+  assert.deepEqual(report.pageErrors, []);
+}
+
 // Called only after uninstall, desktop, update and previous-version checks have all passed.
 export function archiveChecks(root, receipt, oldExe, previousHash) {
   validate(root, receipt);
   const { stage, checks, installer } = receipt;
   const { installSmoke, shortcutIcons } = checks;
   assert.equal(receipt.validation, 'passed');
-  assert(installSmoke.passed && installSmoke.sha256 === receipt.sha256 && installSmoke.version === receipt.version);
-  assert(shortcutIcons.passed && read(shortcutIcons.result).passed);
+  verifySmoke(root, receipt, installSmoke);
+  assert.equal(shortcutIcons.passed, true);
   assert.equal(hash(oldExe), previousHash);
   for (const file of [oldExe, receipt.acceptedProgram]) {
     assert(!realpathSync.native(file).startsWith(stage + sep), 'Rollback input inside installer stage');
@@ -66,15 +106,42 @@ export function archiveChecks(root, receipt, oldExe, previousHash) {
   checkTree(stage);
   const desktop = installSmoke.evidence;
   assert(resolve(desktop).startsWith(stage + sep) && resolve(shortcutIcons.result).startsWith(stage + sep));
-  assert.equal(read(join(desktop, 'desktop-acceptance.json')).result, 'passed');
+  const iconReport = read(shortcutIcons.result);
+  assert.equal(iconReport.passed, true);
+  assert.equal(iconReport.version, receipt.version);
+  assert.equal(iconReport.programSha256, receipt.programSha256);
+  assert.equal(iconReport.run, dirname(shortcutIcons.result));
   const evidence = mkdtempSync(join(dirname(installer), 'acceptance-'));
   const gui = join(evidence, 'desktop');
   mkdirSync(gui);
+  const evidenceId = id(evidence);
   const copies = [];
   function save(file, dest) {
     assert(lstatSync(file).isFile());
-    copyFileSync(file, dest, constants.COPYFILE_EXCL);
-    copies.push([dest, hash(file)]);
+    if (/\.json$/i.test(file)) {
+      const report = read(file);
+      if (basename(file) === 'desktop-acceptance.json') {
+        // The installed copy was uninstalled. Point to the identical retained binary.
+        report.exe = receipt.acceptedProgram;
+        report.testedInstalledCopy = true;
+      }
+      if (file === shortcutIcons.result) {
+        report.run = evidence;
+        // Keep the recorded command arguments, but mark historical paths as fixture data.
+        for (const field of ['applied', 'again', 'skipped']) {
+          if (report[field]) report[field] = JSON.parse(JSON.stringify(report[field], (_, value) =>
+            typeof value === 'string' ? value.replaceAll(iconReport.run, '<fixture>') : value));
+        }
+      }
+      const text = JSON.stringify(report, null, 2);
+      assert(!text.toLowerCase().includes(basename(stage).toLowerCase()), 'Archived report references staging');
+      writeFileSync(dest, text, { flag: 'wx' });
+      assert.deepEqual(read(dest), report);
+    } else {
+      copyFileSync(file, dest, constants.COPYFILE_EXCL);
+      assert.equal(hash(dest), hash(file));
+    }
+    copies.push([dest, hash(dest)]);
   }
   for (const name of readdirSync(desktop)) {
     if (/\.(png|json|txt)$/i.test(name) && name !== 'ui-preferences.json') {
@@ -85,7 +152,10 @@ export function archiveChecks(root, receipt, oldExe, previousHash) {
   save(shortcutIcons.result, icons);
   const verify = () => {
     validate(root, receipt);
+    assert.deepEqual(read(join(stage, 'smoke-attempt.json')), { runId: installSmoke.runId, owner: receipt.owner });
     assert.equal(hash(oldExe), previousHash);
+    assert.equal(id(evidence), evidenceId);
+    checkTree(dirname(installer));
     for (const [dest, digest] of copies) assert.equal(hash(dest), digest);
   };
   verify();
@@ -98,8 +168,15 @@ export function archiveChecks(root, receipt, oldExe, previousHash) {
     assert.deepEqual(read(join(output, 'installer.json')), delivery);
     assert.deepEqual(read(join(output, 'install-smoke.json')), installSmoke);
     const report = read(join(output, 'acceptance.json'));
-    assert(report.passed && report.run === evidence && report.sha256 === receipt.sha256);
-    assert.equal(read(join(root, 'artifacts/installer-latest.json')).sha256, receipt.sha256);
+    assert.equal(report.passed, true);
+    assert.equal(report.run, evidence);
+    assert.equal(report.sha256, receipt.sha256);
+    assert.equal(report.version, receipt.version);
+    for (const [key, value] of Object.entries(checks)) assert.deepEqual(report[key], value);
+    const latest = read(join(root, 'artifacts/installer-latest.json'));
+    for (const key of ['version', 'installer', 'sha256', 'bytes', 'validation']) {
+      assert.deepEqual(latest[key], receipt[key]);
+    }
     checkTree(stage);
     writeFileSync(join(root, 'tmp/installer-current.json'), JSON.stringify(delivery, null, 2));
     assert.deepEqual(read(join(root, 'tmp/installer-current.json')), delivery);

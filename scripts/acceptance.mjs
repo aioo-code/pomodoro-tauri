@@ -2,7 +2,7 @@ import { chromium } from 'playwright-core';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { createServer } from 'node:net';
 import path from 'node:path';
 import assert from 'node:assert/strict';
@@ -23,9 +23,16 @@ const checkpoint = path.join(evidence, 'defaults-checkpoint.json');
 const shortOnly = process.argv.includes('--short-only');
 const captureOnly = process.argv.includes('--capture-only');
 const noNativeCapture = process.argv.includes('--no-native-capture');
+const attempt = path.join(evidence, 'desktop-attempt.json');
+const continuing = shortOnly || captureOnly;
+const runId = continuing ? JSON.parse(readFileSync(attempt, 'utf8')).runId
+  : process.env.POMODORO_SMOKE_ID ?? randomUUID();
+assert.match(runId, /^[a-f0-9-]{36}$/);
+if (!continuing) writeFileSync(attempt, JSON.stringify({ runId, sha256 }));
 let results = [];
 if (shortOnly || captureOnly) {
   const saved = JSON.parse(readFileSync(checkpoint, 'utf8'));
+  assert.equal(saved.runId, runId, 'Stale desktop checkpoint');
   assert.equal(saved.sha256, sha256, 'Default checks must match this EXE.');
   results = saved.results;
 }
@@ -281,7 +288,7 @@ try {
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     await screenshot('desktop-narrow');
     await close();
-    writeFileSync(checkpoint, JSON.stringify({ sha256, results }, null, 2));
+    writeFileSync(checkpoint, JSON.stringify({ runId, sha256, results }, null, 2));
   }
   await launch(2);
   await theme('dark');
@@ -336,7 +343,7 @@ try {
     results.push('Light/dark native compositor captures of the exact owned QA window, presented without activation and hidden immediately after each capture.');
   }
   await close();
-  writeFileSync(path.join(evidence, 'desktop-acceptance.json'), JSON.stringify({ at: new Date().toISOString(), exe, sha256, result: 'passed', method: 'Release EXE / hidden QA main window with distinct app identity; actual non-activating reminder displayed; local CDP DOM actions, no host keyboard/mouse', results, pageErrors: errors, limits: ['Physical dragging, physical tray menu clicks, OS sleep and multi-monitor switching not exercised.', 'QA tray object is created then hidden; normal tray restore handler is shared but QA show is intentionally suppressed.'] }, null, 2));
+  writeFileSync(path.join(evidence, 'desktop-acceptance.json'), JSON.stringify({ at: new Date().toISOString(), runId, exe, sha256, result: 'passed', method: 'Release EXE / hidden QA main window with distinct app identity; actual non-activating reminder displayed; local CDP DOM actions, no host keyboard/mouse', results, pageErrors: errors, limits: ['Physical dragging, physical tray menu clicks, OS sleep and multi-monitor switching not exercised.', 'QA tray object is created then hidden; normal tray restore handler is shared but QA show is intentionally suppressed.'] }, null, 2));
   console.log(results.join('\n'));
   }
 } catch (error) {
@@ -344,6 +351,6 @@ try {
     const diagnostics = await page.evaluate(async () => ({ root: { ...document.documentElement.dataset }, native: await window.__TAURI__.core.invoke('appearance_state').catch(String) })).catch(String);
     writeFileSync(path.join(evidence, 'failure-state.json'), JSON.stringify(diagnostics, null, 2));
   }
-  writeFileSync(path.join(evidence, 'desktop-acceptance.json'), JSON.stringify({ at: new Date().toISOString(), exe, sha256, result: 'failed', results, error: String(error), pageErrors: errors }, null, 2));
+  writeFileSync(path.join(evidence, 'desktop-acceptance.json'), JSON.stringify({ at: new Date().toISOString(), runId, exe, sha256, result: 'failed', results, error: String(error), pageErrors: errors }, null, 2));
   throw error;
 } finally { if (child) await close().catch(error => { console.error('Acceptance cleanup:', error); process.exitCode = 1; }); }
