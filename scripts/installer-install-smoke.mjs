@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { beginSmoke, verifySmoke } from './installer-stage.mjs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { root, env } from './environment.mjs';
 
@@ -9,16 +10,14 @@ const read = file => JSON.parse(readFileSync(file, 'utf8'));
 const hash = file => createHash('sha256').update(readFileSync(file)).digest('hex');
 const receipt = read(path.join(root, 'tmp/installer-current.json'));
 assert.equal(hash(receipt.installer), receipt.sha256);
-const id = randomUUID();
+const { runId: id, run } = beginSmoke(root, receipt);
 const product = 'PomodoroAcceptance-' + id;
 const bundle = 'local.pomodoro.acceptance.' + id;
-const run = path.join(receipt.stage, 'install-smoke', id);
 const installed = path.join(run, 'installed');
 const setup = path.join(run, 'setup.exe');
 const uninstaller = path.join(installed, 'uninstall.exe');
 const app = path.join(installed, 'pomodoro-connected.exe');
 const evidence = path.join(run, 'desktop');
-mkdirSync(run, { recursive: true });
 assert.ok(!/\s/.test(installed), 'NSIS /D and _?= paths require an unquoted fixture path');
 
 const compilerRoot = path.join(receipt.target, '.tauri/NSIS');
@@ -65,7 +64,7 @@ try {
   assert.equal(hash(path.join(installed, 'licenses', 'LICENSE')), hash(path.join(root, 'LICENSE')));
   assert.ok(runCommand('reg.exe', ['query', uninstallKey, '/v', 'DisplayVersion']).includes(receipt.version));
   runCommand(process.execPath, [path.join(root, 'scripts/acceptance.mjs'), '--no-native-capture'], {
-    env: { ...env, POMODORO_EXE: app, POMODORO_EVIDENCE: evidence },
+    env: { ...env, POMODORO_SMOKE_ID: id, POMODORO_EXE: app, POMODORO_EVIDENCE: evidence },
   });
   assert.equal(read(path.join(evidence, 'desktop-acceptance.json')).result, 'passed');
 } finally {
@@ -76,9 +75,10 @@ assert.ok(!existsSync(app), 'Uninstaller left the application in the fixture');
 const registration = spawnSync('reg.exe', ['query', uninstallKey], { windowsHide: true });
 assert.equal(registration.status, 1, 'The fixture uninstall registration was not removed');
 const result = {
-  passed: true, version: receipt.version, sha256: receipt.sha256,
+  passed: true, runId: id, version: receipt.version, sha256: receipt.sha256,
   programSha256: receipt.programSha256, evidence,
   scope: 'Generated NSIS script in an isolated product registration, with the exact release payload',
 };
+verifySmoke(root, receipt, result);
 writeFileSync(path.join(path.dirname(receipt.installer), 'install-smoke.json'), JSON.stringify(result, null, 2));
 console.log(JSON.stringify(result));

@@ -6,16 +6,13 @@ import { setTimeout as delay } from 'node:timers/promises';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import { root, env } from './environment.mjs';
-import { archiveChecks } from './installer-stage.mjs';
+import { archiveChecks, verifySmoke } from './installer-stage.mjs';
 import {verifyShortcutIcons} from './shortcut-icons-fixture.mjs';
 const read=file=>JSON.parse(readFileSync(file,'utf8'));
 const hash=file=>createHash('sha256').update(readFileSync(file)).digest('hex');
 const receipt=read(path.join(root,'tmp/installer-current.json')),output=path.dirname(receipt.installer);
 const installSmoke=read(path.join(output,'install-smoke.json'));
-assert.equal(installSmoke.passed,true);
-assert.equal(installSmoke.version,receipt.version);
-assert.equal(installSmoke.sha256,receipt.sha256);
-assert.equal(installSmoke.programSha256,receipt.programSha256);
+verifySmoke(root, receipt, installSmoke);
 const run=path.join(receipt.stage,'checks',randomUUID());mkdirSync(run,{recursive:true});
 const extract=path.join(receipt.stage,'extracted');
 assert.equal(hash(receipt.installer),receipt.sha256);
@@ -80,6 +77,7 @@ const fixture=path.join(run,'真实旧版关闭');mkdirSync(fixture,{recursive:t
 const oldReceipt=read(process.env.POMODORO_PREVIOUS_INSTALLER_RECEIPT ?? path.join(root,'artifacts/installers/0.6.0-dev.20261107.5/installer.json'));
 const oldExe=process.env.POMODORO_PREVIOUS_QA_EXE ?? oldReceipt.acceptedProgram;
 assert.equal(oldReceipt.validation,'passed');
+assert.ok(oldReceipt.version && oldReceipt.version !== receipt.version, 'Expected a distinct previous version');
 assert.equal(hash(oldExe),oldReceipt.programSha256,'previous-version QA executable matches its accepted installer');
 const absentTarget=path.join(fixture,'新安装目录','pomodoro-connected.exe');
 const newProgram=receipt.acceptedProgram;
@@ -114,14 +112,13 @@ const signature=command('pwsh',['-NoProfile','-Command',`(Get-AuthenticodeSignat
 receipt.validation='passed';receipt.checks={payloadSha256:receipt.programSha256,updateHelperPayloadSha256:receipt.programSha256,profileMigration:'passed in project-owned Chinese-path fixtures',existingDestinationPreserved:true,runningMutexGuard:'passed',runningFileGuard:'passed; unrelated holder retained',runningAppClose:'passed against the real previous-version hidden instance with data retained',installerMode:'current user',signed:false,method:'payload extraction and silent hook harnesses',limits:['Interactive prompt cancellation was not exercised.']};
 receipt.checks.shortcutIcons={passed:true,result:path.join(shortcutFixture.run,'result.json'),versionedFile:path.basename(shortcutIcon),lateCreationHook:'passed in compiled silent fixture',launchDetailsPreserved:true,customIconsPreserved:true};
 receipt.checks.installSmoke=installSmoke;
-// Legacy receipts have no ownership proof and must keep their original files.
-const archive = receipt.owner ? archiveChecks(root, receipt, oldExe, oldReceipt.programSha256) : null;
-if (archive) writeFileSync(path.join(output, 'install-smoke.json'), JSON.stringify(installSmoke, null, 2));
-writeFileSync(path.join(output, 'installer.json'), JSON.stringify(archive?.delivery ?? receipt, null, 2));
+const archive = archiveChecks(root, receipt, oldExe, oldReceipt.programSha256);
+writeFileSync(path.join(output, 'install-smoke.json'), JSON.stringify(installSmoke, null, 2));
+writeFileSync(path.join(output, 'installer.json'), JSON.stringify(archive.delivery, null, 2));
 writeFileSync(path.join(output, 'acceptance.json'), JSON.stringify({
   at: new Date().toISOString(), passed: true, version: receipt.version, sha256: receipt.sha256,
-  run: archive?.evidence ?? run, ...receipt.checks,
+  run: archive.evidence, ...receipt.checks,
 }, null, 2));
 writeFileSync(path.join(root,'artifacts/installer-latest.json'),JSON.stringify({version:receipt.version,installer:receipt.installer,sha256:receipt.sha256,bytes:receipt.bytes,validation:'passed'},null,2));
-archive?.finish();
+archive.finish();
 console.log(JSON.stringify({passed:true,installer:receipt.installer,sha256:receipt.sha256,bytes:receipt.bytes}));
